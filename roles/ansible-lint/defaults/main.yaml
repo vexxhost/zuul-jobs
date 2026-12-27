@@ -1,0 +1,9 @@
+zuul_work_dir: "{{ zuul.project.src_dir }}"
+# renovate: datasource=pypi depName=ansible-lint
+ansible_lint_version: "25.6.1"
+# renovate: datasource=pypi depName=ansible-core
+ansible_core_version: "2.18.6"
+ansible_lint_offline: true
+ansible_lint_args: []
+ansible_lint_collections_path: "{{ ansible_user_dir }}/.ansible/collections"
+ansible_lint_galaxy_command: []

@@ -7,15 +7,6 @@
       ansible.builtin.include_role:
         name: install-galaxy-sibling-collections
       vars:
-        install_galaxy_sibling_collections_project_dir: >-
-          {{ zuul.project.src_dir
-             if (zuul.project.src_dir is match('^/'))
-             else (ansible_user_dir ~ '/' ~ zuul.project.src_dir) }}
-        install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
-        install_galaxy_sibling_collections_projects: "{{ (zuul.projects | default({})).values() | list }}"
-        install_galaxy_sibling_collections_build_refs: >-
-          {{ zuul.get('build_refs', zuul.get('buildset_refs', []))
-             + zuul.get('items', []) }}
         install_galaxy_sibling_collections_collections_path: >-
           {{ ansible_lint_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}
         install_galaxy_sibling_collections_galaxy_command: "{{ ansible_lint_galaxy_command | default([]) }}"

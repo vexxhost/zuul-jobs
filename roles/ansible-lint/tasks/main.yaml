@@ -1,0 +1,22 @@
+- name: Run "ansible-lint"
+  vars:
+    _core_dep: >-
+      {{ ['--with', 'ansible-core==' ~ (ansible_core_version | string)]
+         if (ansible_core_version | default('') | string | length > 0)
+         else [] }}
+    _offline_flag: "{{ ['--offline'] if (ansible_lint_offline | bool) else [] }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['uvx', '--from', 'ansible-lint==' ~ (ansible_lint_version | string)]
+         + _core_dep
+         + ['ansible-lint']
+         + _offline_flag
+         + ['-v', '--force-color']
+         + ansible_lint_args }}
+  args:
+    chdir: "{{ zuul_work_dir }}"
+  environment:
+    ANSIBLE_COLLECTIONS_PATH: "{{ ansible_lint_collections_path }}"
+    ANSIBLE_LINT_SKIP_SCHEMA_UPDATE: "1"
+    ANSIBLE_COLLECTIONS_ON_ANSIBLE_VERSION_MISMATCH: ignore
+  changed_when: false

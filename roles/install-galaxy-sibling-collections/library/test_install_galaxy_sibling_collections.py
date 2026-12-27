@@ -9,15 +9,9 @@ import types
 import unittest
 
 
-MODULE_PATH = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        '..',
-        'roles',
-        'install-galaxy-sibling-collections',
-        'library',
-        'install_galaxy_sibling_collections.py',
-    )
+MODULE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    'install_galaxy_sibling_collections.py',
 )
 
 

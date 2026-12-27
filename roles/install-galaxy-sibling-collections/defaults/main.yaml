@@ -1,4 +1,5 @@
-install_galaxy_sibling_collections_project_dir: "{{ zuul.project.src_dir }}"
+zuul_work_dir: "{{ zuul.project.src_dir }}"
+install_galaxy_sibling_collections_project_dir: "{{ zuul_work_dir }}"
 install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
 install_galaxy_sibling_collections_projects: "{{ (zuul.projects | default({})).values() | list }}"
 install_galaxy_sibling_collections_build_refs: >-

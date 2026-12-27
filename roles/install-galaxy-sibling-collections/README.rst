@@ -14,10 +14,15 @@ back to ``uvx --from ansible-core ansible-galaxy``.
 
 **Role Variables**
 
-.. zuul:rolevar:: install_galaxy_sibling_collections_project_dir
+.. zuul:rolevar:: zuul_work_dir
    :default: {{ zuul.project.src_dir }}
 
    Directory for the project under test.
+
+.. zuul:rolevar:: install_galaxy_sibling_collections_project_dir
+   :default: {{ zuul_work_dir }}
+
+   Directory for the project under test.  Defaults to ``zuul_work_dir``.
 
 .. zuul:rolevar:: install_galaxy_sibling_collections_workspace_dir
    :default: {{ ansible_user_dir }}
