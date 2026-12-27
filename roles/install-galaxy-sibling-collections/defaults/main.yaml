@@ -1,0 +1,10 @@
+install_galaxy_sibling_collections_project_dir: "{{ zuul.project.src_dir }}"
+install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
+install_galaxy_sibling_collections_projects: "{{ (zuul.projects | default({})).values() | list }}"
+install_galaxy_sibling_collections_build_refs: >-
+  {{ zuul.get('build_refs', zuul.get('buildset_refs', []))
+     + zuul.get('items', []) }}
+install_galaxy_sibling_collections_collections_path: "{{ ansible_user_dir }}/.ansible/collections"
+install_galaxy_sibling_collections_executable: uv
+install_galaxy_sibling_collections_galaxy_command: []
+install_galaxy_sibling_collections_link_project: false

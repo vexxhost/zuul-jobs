@@ -19,19 +19,24 @@ __metaclass__ = type
 
 DOCUMENTATION = '''
 ---
-module: molecule_install_galaxy_sibling_collections
+module: install_galaxy_sibling_collections
 short_description: Install checked-out Galaxy collection siblings
 author:
   - VEXXHOST, Inc.
 description:
   - Finds Ansible collections checked out by Zuul that satisfy Galaxy
-    dependencies for the project under test and installs those sibling
-    collections into the local Galaxy collection path.
+    dependencies declared in C(galaxy.yml) (C(dependencies:)) and/or
+    C(requirements.yml) (C(collections:)) for the project under test and
+    installs those sibling collections into the local Galaxy collection path.
   - For ordinary required projects, this module follows Galaxy resolution
     behavior by selecting the highest local release tag that satisfies the
     dependency version spec.
   - For projects in the current buildset, including C(Depends-On) projects,
     this module installs the Zuul-provided speculative checkout directly.
+  - Optionally symlinks the project checkout itself into
+    C(<collections_path>/ansible_collections/<namespace>/<name>) when
+    C(galaxy.yml) exists so C(ansible-lint --offline) can resolve it without
+    installing from disk.
 options:
   project_dir:
     description:
@@ -63,14 +68,31 @@ options:
     type: path
   executable:
     description:
-      - Executable used to run C(ansible-galaxy).
+      - Executable used to run C(ansible-galaxy) when auto-detecting.
     type: str
     default: uv
+  galaxy_command:
+    description:
+      - Optional command prefix used to invoke C(ansible-galaxy), e.g.
+        C(["uvx", "--from", "ansible-core", "ansible-galaxy"]). When empty,
+        automatically uses C([executable, "run", "ansible-galaxy"]) if the
+        project's C(.venv) or C(pyproject.toml) provides Ansible, and otherwise
+        falls back to C(["uvx", "--from", "ansible-core", "ansible-galaxy"]).
+    type: list
+    elements: str
+    default: []
+  link_project_collection:
+    description:
+      - When C(true) and C(galaxy.yml) exists in C(project_dir), symlink
+        C(project_dir) into
+        C(<collections_path>/ansible_collections/<namespace>/<name>).
+    type: bool
+    default: false
 '''
 
 EXAMPLES = '''
 - name: Install Ansible collection siblings
-  molecule_install_galaxy_sibling_collections:
+  install_galaxy_sibling_collections:
     project_dir: "{{ zuul.project.src_dir }}"
     workspace_dir: "{{ ansible_user_dir }}"
     projects: "{{ zuul.projects.values() | list }}"
@@ -80,7 +102,7 @@ EXAMPLES = '''
 
 RETURN = '''
 installed:
-  description: Collections installed from local checkouts.
+  description: Collections installed from local sibling checkouts.
   returned: always
   type: list
   elements: dict
@@ -89,6 +111,31 @@ checkouts:
   returned: always
   type: list
   elements: dict
+missing_collections:
+  description: >-
+    Direct collection dependencies declared in the target project's own
+    C(galaxy.yml) or C(requirements.yml) that were not satisfied by a
+    checked-out sibling. Transitive dependencies declared only by sibling
+    collections are excluded.
+  returned: always
+  type: list
+  elements: str
+all_dependencies_satisfied:
+  description: >-
+    Whether every direct collection dependency declared by the target project
+    was satisfied by a checked-out sibling. True when the project declares no
+    collection dependencies.
+  returned: always
+  type: bool
+galaxy_command:
+  description: Effective command prefix used to invoke C(ansible-galaxy).
+  returned: always
+  type: list
+  elements: str
+project_collection_link:
+  description: Path to the project collection symlink when created or verified.
+  returned: always
+  type: str
 log:
   description: Human-readable operation log.
   returned: always
@@ -98,9 +145,15 @@ log:
 
 import os
 import re
+import shutil
 import traceback
 
 import yaml
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -108,6 +161,10 @@ from ansible.module_utils.basic import AnsibleModule
 VERSION_RE = re.compile(r'^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$')
 VERSION_PARTS_RE = re.compile(
     r'^(\d+)\.(\d+)\.(\d+)(?:[-+]([0-9A-Za-z.-]+))?$')
+ANSIBLE_PROVIDER_PACKAGES = frozenset(
+    ('ansible', 'ansible-core', 'ansible-base', 'molecule'))
+DEP_NAME_RE = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
+VALID_COLLECTION_PART_RE = re.compile(r'^[A-Za-z0-9_]+$')
 
 
 def abs_path(path, workspace_dir):
@@ -116,6 +173,173 @@ def abs_path(path, workspace_dir):
     if os.path.isabs(path):
         return path
     return os.path.abspath(os.path.join(workspace_dir, path))
+
+
+def normalize_package_name(name):
+    return name.strip().lower().replace('_', '-')
+
+
+def requirement_package_name(spec):
+    if not isinstance(spec, str):
+        return None
+    match = DEP_NAME_RE.match(spec)
+    if not match:
+        return None
+    return normalize_package_name(match.group(1))
+
+
+def load_pyproject_toml(path):
+    pyproject_path = os.path.join(path, 'pyproject.toml')
+    if not os.path.isfile(pyproject_path):
+        return None
+
+    with open(pyproject_path, 'rb') as pyproject_file:
+        if tomllib is not None:
+            data = tomllib.load(pyproject_file)
+            return data if isinstance(data, dict) else None
+        raw = pyproject_file.read().decode('utf-8', errors='replace')
+
+    return parse_pyproject_fallback(raw)
+
+
+def parse_pyproject_fallback(text):
+    """Minimal fallback parser for Python < 3.11 without tomllib."""
+    section = None
+    in_list_key = None
+    result = {
+        'project': {'dependencies': []},
+        'dependency-groups': {},
+        'tool': {'poetry': {'dependencies': {}, 'group': {'dev': {'dependencies': {}}}}},
+    }
+
+    for raw_line in text.splitlines():
+        line = raw_line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1].strip()
+            in_list_key = None
+            continue
+
+        if section == 'project':
+            if line.startswith('dependencies') and '=' in line:
+                in_list_key = 'dependencies'
+                rhs = line.split('=', 1)[1].strip()
+                if rhs.startswith('['):
+                    result['project']['dependencies'].extend(
+                        re.findall(r'["\']([^"\']+)["\']', rhs))
+                    if ']' in rhs:
+                        in_list_key = None
+            elif in_list_key == 'dependencies':
+                result['project']['dependencies'].extend(
+                    re.findall(r'["\']([^"\']+)["\']', line))
+                if ']' in line:
+                    in_list_key = None
+        elif section == 'dependency-groups':
+            if '=' in line and in_list_key is None:
+                key, rhs = line.split('=', 1)
+                group = key.strip().strip('"\'')
+                group_deps = result['dependency-groups'].setdefault(group, [])
+                if rhs.strip().startswith('['):
+                    group_deps.extend(re.findall(r'["\']([^"\']+)["\']', rhs))
+                    if ']' not in rhs:
+                        in_list_key = group
+            elif in_list_key is not None:
+                result['dependency-groups'][in_list_key].extend(
+                    re.findall(r'["\']([^"\']+)["\']', line))
+                if ']' in line:
+                    in_list_key = None
+        elif section == 'tool.poetry.dependencies' and '=' in line:
+            key = line.split('=', 1)[0].strip().strip('"\'')
+            result['tool']['poetry']['dependencies'][key] = True
+        elif section == 'tool.poetry.group.dev.dependencies' and '=' in line:
+            key = line.split('=', 1)[0].strip().strip('"\'')
+            result['tool']['poetry']['group']['dev']['dependencies'][key] = True
+
+    return result
+
+
+def project_provides_ansible_galaxy(project_dir):
+    venv_galaxy = os.path.join(project_dir, '.venv', 'bin', 'ansible-galaxy')
+    if os.path.isfile(venv_galaxy) and os.access(venv_galaxy, os.X_OK):
+        return True, 'found .venv/bin/ansible-galaxy'
+
+    data = load_pyproject_toml(project_dir)
+    if not data:
+        return False, 'no pyproject.toml or project venv providing ansible-galaxy'
+
+    project = data.get('project') or {}
+    if isinstance(project, dict):
+        for entry in project.get('dependencies') or []:
+            pkg = requirement_package_name(entry)
+            if pkg in ANSIBLE_PROVIDER_PACKAGES:
+                return True, 'pyproject.toml [project].dependencies provides {0}'.format(pkg)
+
+    tool = data.get('tool') or {}
+    uv_cfg = tool.get('uv') if isinstance(tool, dict) else None
+    default_groups = None
+    if isinstance(uv_cfg, dict) and isinstance(uv_cfg.get('default-groups'), list):
+        default_groups = uv_cfg['default-groups']
+    if default_groups is None:
+        default_groups = ['dev']
+
+    dep_groups = data.get('dependency-groups') or {}
+    if isinstance(dep_groups, dict):
+        for group_name in default_groups:
+            entries = dep_groups.get(group_name)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                pkg = requirement_package_name(entry)
+                if pkg in ANSIBLE_PROVIDER_PACKAGES:
+                    return True, 'pyproject.toml [dependency-groups].{0} provides {1}'.format(
+                        group_name, pkg)
+
+    poetry = tool.get('poetry') if isinstance(tool, dict) else None
+    if isinstance(poetry, dict):
+        poetry_deps = poetry.get('dependencies') or {}
+        if isinstance(poetry_deps, dict):
+            for key in poetry_deps:
+                pkg = normalize_package_name(key)
+                if pkg in ANSIBLE_PROVIDER_PACKAGES:
+                    return True, 'pyproject.toml [tool.poetry.dependencies] provides {0}'.format(pkg)
+        poetry_dev = ((poetry.get('group') or {}).get('dev') or {}).get('dependencies') or {}
+        if isinstance(poetry_dev, dict):
+            for key in poetry_dev:
+                pkg = normalize_package_name(key)
+                if pkg in ANSIBLE_PROVIDER_PACKAGES:
+                    return True, 'pyproject.toml [tool.poetry.group.dev.dependencies] provides {0}'.format(pkg)
+
+    return False, 'pyproject.toml does not declare Ansible in default dependencies'
+
+
+def detect_galaxy_command(project_dir, executable, galaxy_command, log):
+    if galaxy_command:
+        cmd = list(galaxy_command)
+        log.append('Using explicit galaxy_command: {0}'.format(' '.join(cmd)))
+        return cmd
+
+    provides, reason = project_provides_ansible_galaxy(project_dir)
+    if provides:
+        cmd = [executable, 'run', 'ansible-galaxy']
+        log.append('Auto-detected galaxy_command ({0}): {1}'.format(
+            reason, ' '.join(cmd)))
+        return cmd
+
+    if executable == 'uv':
+        cmd = ['uvx', '--from', 'ansible-core', 'ansible-galaxy']
+    elif os.path.basename(executable) == 'uv':
+        sibling_uvx = os.path.join(os.path.dirname(executable), 'uvx')
+        if os.path.isfile(sibling_uvx) and os.access(sibling_uvx, os.X_OK):
+            cmd = [sibling_uvx, '--from', 'ansible-core', 'ansible-galaxy']
+        else:
+            cmd = [executable, 'tool', 'run', '--from', 'ansible-core', 'ansible-galaxy']
+    else:
+        cmd = [executable, 'tool', 'run', '--from', 'ansible-core', 'ansible-galaxy']
+
+    log.append('Auto-detected galaxy_command ({0}): {1}'.format(
+        reason, ' '.join(cmd)))
+    return cmd
 
 
 def load_galaxy(path):
@@ -127,6 +351,26 @@ def load_galaxy(path):
     if not isinstance(data, dict):
         return None
     return data
+
+
+def load_requirements_dependencies(path):
+    requirements_path = os.path.join(path, 'requirements.yml')
+    if not os.path.exists(requirements_path):
+        return {}
+    with open(requirements_path, 'r') as requirements_file:
+        data = yaml.safe_load(requirements_file) or {}
+    if not isinstance(data, dict):
+        return {}
+    collections = data.get('collections') or []
+    if not isinstance(collections, list):
+        return {}
+    dependencies = {}
+    for entry in collections:
+        if isinstance(entry, str):
+            dependencies[entry] = '*'
+        elif isinstance(entry, dict) and entry.get('name'):
+            dependencies[entry['name']] = entry.get('version') or '*'
+    return dependencies
 
 
 def load_galaxy_at_ref(module, path, ref, log):
@@ -394,10 +638,15 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
     queue = []
     resolutions = {}
 
-    def add_requirement(name, spec):
+    def add_requirement(name, spec, is_direct=False):
         if name not in collection_projects:
-            log.append('Skipping {name}: no checked-out sibling'.format(
-                name=name))
+            if is_direct:
+                log.append('Skipping {name}: no checked-out sibling'.format(
+                    name=name))
+            else:
+                log.append(
+                    'Skipping transitive dependency {name}: no checked-out sibling'.format(
+                        name=name))
             return
         spec = normalize_spec(spec)
         specs = requirements.setdefault(name, [])
@@ -406,7 +655,7 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
             queue.append(name)
 
     for dependency, spec in dependency_items(root_galaxy):
-        add_requirement(dependency, spec)
+        add_requirement(dependency, spec, is_direct=True)
 
     while queue:
         name = queue.pop(0)
@@ -452,7 +701,7 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
         }
 
         for dependency, spec in dependency_items(galaxy):
-            add_requirement(dependency, spec)
+            add_requirement(dependency, spec, is_direct=False)
 
     return resolutions
 
@@ -518,7 +767,7 @@ def checkout_release(module, resolution, log):
 
 
 def install_collections(module, resolutions, project_dir, collections_path,
-                        executable, log):
+                        base_cmd, log):
     installed = []
     checkouts = []
     changed = False
@@ -547,10 +796,7 @@ def install_collections(module, resolutions, project_dir, collections_path,
             })
             changed = changed or checkout_changed
 
-        args = [
-            executable,
-            'run',
-            'ansible-galaxy',
+        args = list(base_cmd) + [
             'collection',
             'install',
             '--force',
@@ -565,6 +811,51 @@ def install_collections(module, resolutions, project_dir, collections_path,
     return changed, installed, checkouts
 
 
+def ensure_project_collection_link(module, root_galaxy, project_dir,
+                                   collections_path, log):
+    namespace = root_galaxy.get('namespace')
+    name = root_galaxy.get('name')
+    if not namespace or not name:
+        return False, None
+
+    if (not VALID_COLLECTION_PART_RE.match(str(namespace))
+            or not VALID_COLLECTION_PART_RE.match(str(name))):
+        module.fail_json(
+            msg='Invalid collection namespace/name in galaxy.yml: {0}.{1}'.format(
+                namespace, name),
+            log=log,
+        )
+
+    dest_dir = os.path.join(
+        collections_path,
+        'ansible_collections',
+        str(namespace),
+    )
+    dest_path = os.path.join(dest_dir, str(name))
+    target = os.path.abspath(project_dir)
+
+    if os.path.islink(dest_path) and os.readlink(dest_path) == target:
+        log.append('Project collection already linked: {0} -> {1}'.format(
+            dest_path, target))
+        return False, dest_path
+
+    if module.check_mode:
+        log.append('Would link project collection: {0} -> {1}'.format(
+            dest_path, target))
+        return True, dest_path
+
+    os.makedirs(dest_dir, exist_ok=True)
+    if os.path.islink(dest_path) or os.path.isfile(dest_path):
+        os.unlink(dest_path)
+    elif os.path.isdir(dest_path):
+        shutil.rmtree(dest_path)
+
+    os.symlink(target, dest_path)
+    log.append('Linked project collection: {0} -> {1}'.format(
+        dest_path, target))
+    return True, dest_path
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
@@ -574,6 +865,8 @@ def main():
             build_refs=dict(type='list', default=[]),
             collections_path=dict(required=True, type='path'),
             executable=dict(type='str', default='uv'),
+            galaxy_command=dict(type='list', elements='str', default=[]),
+            link_project_collection=dict(type='bool', default=False),
         ),
         supports_check_mode=True,
     )
@@ -586,47 +879,96 @@ def main():
         workspace_dir,
     )
     executable = module.params['executable']
+    galaxy_command = module.params['galaxy_command']
+    link_project = module.params['link_project_collection']
 
     try:
         root_galaxy = load_galaxy(project_dir)
-        if not root_galaxy:
+        req_deps = load_requirements_dependencies(project_dir)
+        if not root_galaxy and not req_deps:
             module.exit_json(
                 changed=False,
-                msg='No galaxy.yml, no action needed.',
+                msg='No galaxy.yml or requirements.yml collections, no action needed.',
                 installed=[],
                 checkouts=[],
+                missing_collections=[],
+                all_dependencies_satisfied=True,
+                galaxy_command=[],
+                project_collection_link=None,
                 log=log,
             )
 
-        build_names = build_ref_project_names(module.params['build_refs'])
-        collection_projects = collect_collection_projects(
-            module.params['projects'],
-            project_dir,
-            workspace_dir,
-            build_names,
-            log,
-        )
-        resolutions = resolve_sibling_collections(
-            module,
-            root_galaxy,
-            collection_projects,
-            log,
-        )
-        changed, installed, checkouts = install_collections(
-            module,
-            resolutions,
-            project_dir,
-            collections_path,
-            executable,
-            log,
-        )
+        direct_deps = dict(req_deps)
+        if root_galaxy:
+            direct_deps.update(dict(dependency_items(root_galaxy)))
 
+        merged_galaxy = dict(root_galaxy or {})
+        merged_galaxy['dependencies'] = direct_deps
+
+        changed = False
+        installed = []
+        checkouts = []
+        missing_collections = []
+        effective_galaxy_command = []
+
+        if direct_deps:
+            build_names = build_ref_project_names(module.params['build_refs'])
+            collection_projects = collect_collection_projects(
+                module.params['projects'],
+                project_dir,
+                workspace_dir,
+                build_names,
+                log,
+            )
+            resolutions = resolve_sibling_collections(
+                module,
+                merged_galaxy,
+                collection_projects,
+                log,
+            )
+            missing_collections = sorted(
+                name for name in direct_deps if name not in resolutions
+            )
+
+            if resolutions:
+                effective_galaxy_command = detect_galaxy_command(
+                    project_dir,
+                    executable,
+                    galaxy_command,
+                    log,
+                )
+                install_changed, installed, checkouts = install_collections(
+                    module,
+                    resolutions,
+                    project_dir,
+                    collections_path,
+                    effective_galaxy_command,
+                    log,
+                )
+                changed = changed or install_changed
+
+        project_collection_link = None
+        if link_project and root_galaxy:
+            link_changed, project_collection_link = ensure_project_collection_link(
+                module,
+                root_galaxy,
+                project_dir,
+                collections_path,
+                log,
+            )
+            changed = changed or link_changed
+
+        all_dependencies_satisfied = len(missing_collections) == 0
         msg = '\n'.join(log) or 'No sibling collections to install.'
         module.exit_json(
             changed=changed,
             msg=msg,
             installed=installed,
             checkouts=checkouts,
+            missing_collections=missing_collections,
+            all_dependencies_satisfied=all_dependencies_satisfied,
+            galaxy_command=effective_galaxy_command,
+            project_collection_link=project_collection_link,
             log=log,
         )
     except Exception as exc:

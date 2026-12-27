@@ -1,3 +1,98 @@
-- hosts: all
+- name: Prepare the node for pre-commit
+  hosts: all
   roles:
     - setup-uv
+  tasks:
+    - name: Validate pre_commit_ansible_lint_offline
+      ansible.builtin.assert:
+        that:
+          - (pre_commit_ansible_lint_offline | default('auto') | string | lower) in ['auto', 'true', 'false']
+        fail_msg: >-
+          pre_commit_ansible_lint_offline must be 'auto', true or false
+          (got {{ pre_commit_ansible_lint_offline | default('auto') }}).
+        quiet: true
+
+    - name: Determine pre-commit offline ansible-lint mode
+      vars:
+        _raw_mode: "{{ pre_commit_ansible_lint_offline | default('auto') | string | lower }}"
+      ansible.builtin.set_fact:
+        _pre_commit_offline_mode: "{{ _raw_mode }}"
+        _pre_commit_collections_path: >-
+          {{ pre_commit_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}
+        _pre_commit_project_dir: >-
+          {{ zuul.project.src_dir
+             if (zuul.project.src_dir is match('^/'))
+             else (ansible_user_dir ~ '/' ~ zuul.project.src_dir) }}
+
+    - name: Check if .pre-commit-config.yaml exists
+      ansible.builtin.stat:
+        path: "{{ _pre_commit_project_dir }}/.pre-commit-config.yaml"
+      register: _pre_commit_config_stat
+      when: _pre_commit_offline_mode != 'false'
+
+    - name: Read .pre-commit-config.yaml
+      ansible.builtin.slurp:
+        src: "{{ _pre_commit_project_dir }}/.pre-commit-config.yaml"
+      register: _pre_commit_config_raw
+      when:
+        - _pre_commit_offline_mode != 'false'
+        - _pre_commit_config_stat.stat.exists | default(false)
+
+    - name: Check if .pre-commit-config.yaml defines an ansible-lint hook
+      vars:
+        _parsed: "{{ _pre_commit_config_raw.content | b64decode | from_yaml }}"
+        _config: "{{ _parsed if _parsed is mapping else {} }}"
+        _repos: "{{ _config.get('repos') or [] }}"
+        _lint_repos: >-
+          {{ _repos
+             | selectattr('repo', 'defined')
+             | selectattr('repo', 'search', 'ansible-lint')
+             | list }}
+        _lint_repo: "{{ _lint_repos[0] if _lint_repos | length > 0 else {} }}"
+        _lint_hooks: >-
+          {{ (_lint_repo.get('hooks') or [])
+             | selectattr('id', 'defined')
+             | selectattr('id', 'equalto', 'ansible-lint')
+             | list }}
+      ansible.builtin.set_fact:
+        _pre_commit_has_ansible_lint: "{{ _lint_hooks | length > 0 }}"
+      when:
+        - _pre_commit_offline_mode != 'false'
+        - _pre_commit_config_stat.stat.exists | default(false)
+
+    - name: Prepare sibling collections for offline ansible-lint
+      when:
+        - _pre_commit_offline_mode != 'false'
+        - _pre_commit_has_ansible_lint | default(false) | bool
+      block:
+        - name: Install Ansible collection siblings and link project collection
+          ansible.builtin.include_role:
+            name: install-galaxy-sibling-collections
+          vars:
+            install_galaxy_sibling_collections_project_dir: "{{ _pre_commit_project_dir }}"
+            install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
+            install_galaxy_sibling_collections_projects: "{{ (zuul.projects | default({})).values() | list }}"
+            install_galaxy_sibling_collections_build_refs: >-
+              {{ zuul.get('build_refs', zuul.get('buildset_refs', []))
+                 + zuul.get('items', []) }}
+            install_galaxy_sibling_collections_collections_path: "{{ _pre_commit_collections_path }}"
+            install_galaxy_sibling_collections_galaxy_command: "{{ pre_commit_galaxy_command | default([]) }}"
+            install_galaxy_sibling_collections_link_project: true
+
+        - name: Ensure state directory exists for pre-commit run playbook
+          ansible.builtin.file:
+            path: "{{ ansible_user_dir }}/.ansible"
+            state: directory
+            mode: "0755"
+
+        - name: Record sibling collection resolution state
+          ansible.builtin.copy:
+            content: >-
+              {{ {'all_dependencies_satisfied': install_galaxy_sibling_collections_result.all_dependencies_satisfied,
+                  'missing_collections': install_galaxy_sibling_collections_result.missing_collections,
+                  'installed': install_galaxy_sibling_collections_result.installed,
+                  'galaxy_command': install_galaxy_sibling_collections_result.galaxy_command,
+                  'project_collection_link': install_galaxy_sibling_collections_result.project_collection_link}
+                 | to_json }}
+            dest: "{{ ansible_user_dir }}/.ansible/pre-commit-sibling-collections.json"
+            mode: "0644"
