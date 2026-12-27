@@ -1,0 +1,60 @@
+- name: Prepare the node for ansible-lint
+  hosts: all
+  roles:
+    - setup-uv
+  tasks:
+    - name: Validate ansible_lint_offline
+      ansible.builtin.assert:
+        that:
+          - (ansible_lint_offline | default('auto') | string | lower) in ['auto', 'true', 'false']
+        fail_msg: >-
+          ansible_lint_offline must be 'auto', true or false
+          (got {{ ansible_lint_offline | default('auto') }}).
+        quiet: true
+
+    - name: Determine ansible-lint offline mode and paths
+      vars:
+        _raw_mode: "{{ ansible_lint_offline | default('auto') | string | lower }}"
+      ansible.builtin.set_fact:
+        _zuul_ansible_lint_offline_mode: "{{ _raw_mode }}"
+        _zuul_ansible_lint_collections_path: >-
+          {{ ansible_lint_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}
+        _zuul_ansible_lint_project_dir: >-
+          {{ zuul.project.src_dir
+             if (zuul.project.src_dir is match('^/'))
+             else (ansible_user_dir ~ '/' ~ zuul.project.src_dir) }}
+
+    - name: Prepare sibling collections for ansible-lint
+      when: (_zuul_ansible_lint_offline_mode | string | lower) != 'false'
+      block:
+        - name: Install Ansible collection siblings and link project collection
+          ansible.builtin.include_role:
+            name: install-galaxy-sibling-collections
+          vars:
+            install_galaxy_sibling_collections_project_dir: "{{ _zuul_ansible_lint_project_dir }}"
+            install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
+            install_galaxy_sibling_collections_projects: "{{ (zuul.projects | default({})).values() | list }}"
+            install_galaxy_sibling_collections_build_refs: >-
+              {{ zuul.get('build_refs', zuul.get('buildset_refs', []))
+                 + zuul.get('items', []) }}
+            install_galaxy_sibling_collections_collections_path: "{{ _zuul_ansible_lint_collections_path }}"
+            install_galaxy_sibling_collections_galaxy_command: "{{ ansible_lint_galaxy_command | default([]) }}"
+            install_galaxy_sibling_collections_link_project: true
+
+        - name: Ensure state directory exists for ansible-lint run playbook
+          ansible.builtin.file:
+            path: "{{ ansible_user_dir }}/.ansible"
+            state: directory
+            mode: "0755"
+
+        - name: Record sibling collection resolution state
+          ansible.builtin.copy:
+            content: >-
+              {{ {'all_dependencies_satisfied': install_galaxy_sibling_collections_result.all_dependencies_satisfied,
+                  'missing_collections': install_galaxy_sibling_collections_result.missing_collections,
+                  'installed': install_galaxy_sibling_collections_result.installed,
+                  'galaxy_command': install_galaxy_sibling_collections_result.galaxy_command,
+                  'project_collection_link': install_galaxy_sibling_collections_result.project_collection_link}
+                 | to_json }}
+            dest: "{{ ansible_user_dir }}/.ansible/ansible-lint-sibling-collections.json"
+            mode: "0644"
