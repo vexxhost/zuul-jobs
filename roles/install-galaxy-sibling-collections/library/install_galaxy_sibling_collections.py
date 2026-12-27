@@ -111,22 +111,6 @@ checkouts:
   returned: always
   type: list
   elements: dict
-missing_collections:
-  description: >-
-    Direct collection dependencies declared in the target project's own
-    C(galaxy.yml) or C(requirements.yml) that were not satisfied by a
-    checked-out sibling. Transitive dependencies declared only by sibling
-    collections are excluded.
-  returned: always
-  type: list
-  elements: str
-all_dependencies_satisfied:
-  description: >-
-    Whether every direct collection dependency declared by the target project
-    was satisfied by a checked-out sibling. True when the project declares no
-    collection dependencies.
-  returned: always
-  type: bool
 galaxy_command:
   description: Effective command prefix used to invoke C(ansible-galaxy).
   returned: always
@@ -638,15 +622,10 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
     queue = []
     resolutions = {}
 
-    def add_requirement(name, spec, is_direct=False):
+    def add_requirement(name, spec):
         if name not in collection_projects:
-            if is_direct:
-                log.append('Skipping {name}: no checked-out sibling'.format(
-                    name=name))
-            else:
-                log.append(
-                    'Skipping transitive dependency {name}: no checked-out sibling'.format(
-                        name=name))
+            log.append('Skipping {name}: no checked-out sibling'.format(
+                name=name))
             return
         spec = normalize_spec(spec)
         specs = requirements.setdefault(name, [])
@@ -655,7 +634,7 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
             queue.append(name)
 
     for dependency, spec in dependency_items(root_galaxy):
-        add_requirement(dependency, spec, is_direct=True)
+        add_requirement(dependency, spec)
 
     while queue:
         name = queue.pop(0)
@@ -701,7 +680,7 @@ def resolve_sibling_collections(module, root_galaxy, collection_projects,
         }
 
         for dependency, spec in dependency_items(galaxy):
-            add_requirement(dependency, spec, is_direct=False)
+            add_requirement(dependency, spec)
 
     return resolutions
 
@@ -891,8 +870,6 @@ def main():
                 msg='No galaxy.yml or requirements.yml collections, no action needed.',
                 installed=[],
                 checkouts=[],
-                missing_collections=[],
-                all_dependencies_satisfied=True,
                 galaxy_command=[],
                 project_collection_link=None,
                 log=log,
@@ -908,7 +885,6 @@ def main():
         changed = False
         installed = []
         checkouts = []
-        missing_collections = []
         effective_galaxy_command = []
 
         if direct_deps:
@@ -925,9 +901,6 @@ def main():
                 merged_galaxy,
                 collection_projects,
                 log,
-            )
-            missing_collections = sorted(
-                name for name in direct_deps if name not in resolutions
             )
 
             if resolutions:
@@ -958,15 +931,12 @@ def main():
             )
             changed = changed or link_changed
 
-        all_dependencies_satisfied = len(missing_collections) == 0
         msg = '\n'.join(log) or 'No sibling collections to install.'
         module.exit_json(
             changed=changed,
             msg=msg,
             installed=installed,
             checkouts=checkouts,
-            missing_collections=missing_collections,
-            all_dependencies_satisfied=all_dependencies_satisfied,
             galaxy_command=effective_galaxy_command,
             project_collection_link=project_collection_link,
             log=log,

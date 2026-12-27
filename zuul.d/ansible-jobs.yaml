@@ -7,7 +7,7 @@
       ansible_lint_version: "25.6.1"
       # renovate: datasource=pypi depName=ansible-core
       ansible_core_version: "2.18.6"
-      ansible_lint_offline: auto
+      ansible_lint_offline: true
       ansible_lint_args: []
       ansible_lint_collections_path: "{{ ansible_user_dir }}/.ansible/collections"
       ansible_lint_galaxy_command: []
@@ -37,24 +37,14 @@
          dependency.  Updated automatically by Renovate.
 
       .. zuul:jobvar:: ansible_lint_offline
-         :default: auto
+         :default: true
 
-         Controls whether ``--offline`` is passed to ``ansible-lint``.
-         Accepted values are ``auto``, ``true`` and ``false``.
-
-         - ``auto``: Install checked-out sibling collections (and symlink the
-           project checkout when ``galaxy.yml`` exists).  Pass ``--offline``
-           when every direct collection dependency declared in the target
-           repository's own ``galaxy.yml`` or ``requirements.yml`` is satisfied
-           by a sibling checkout (including when no dependencies are declared).
-           Transitive dependencies declared only by sibling collections do not
-           block offline mode.  When any declared dependency is missing from
-           ``zuul.projects``, run ``ansible-lint`` without ``--offline`` while
-           still setting ``ANSIBLE_COLLECTIONS_PATH``.
-         - ``true``: Always install checked-out sibling collections and run
-           ``ansible-lint --offline``.
-         - ``false``: Skip sibling collection installation and never pass
-           ``--offline``.
+         When ``true``, install checked-out Zuul sibling collections (and
+         symlink the project checkout when ``galaxy.yml`` exists) during
+         ``pre-run`` and pass ``--offline`` to ``ansible-lint``.  Any missing
+         ``required-projects`` entry fails deterministically instead of calling
+         ``galaxy.ansible.com``.  Set to ``false`` to skip sibling installation
+         and run without ``--offline``.
 
       .. zuul:jobvar:: ansible_lint_args
          :default: []

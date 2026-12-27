@@ -189,8 +189,6 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
 
         self.assertFalse(result['changed'])
         self.assertEqual(result['installed'], [])
-        self.assertEqual(result['missing_collections'], [])
-        self.assertTrue(result['all_dependencies_satisfied'])
         self.assertIsNone(result['project_collection_link'])
         self.assertEqual(self._read_calls(), [])
 
@@ -228,8 +226,6 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
 
         self.assertTrue(result['changed'])
         self.assertEqual([item['name'] for item in result['installed']], ['community.general'])
-        self.assertEqual(result['missing_collections'], [])
-        self.assertTrue(result['all_dependencies_satisfied'])
         self.assertIsNone(result['project_collection_link'])
         self.assertEqual(
             result['galaxy_command'],
@@ -282,8 +278,6 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
         })
 
         self.assertTrue(result['changed'])
-        self.assertTrue(result['all_dependencies_satisfied'])
-        self.assertEqual(result['missing_collections'], [])
         self.assertEqual(result['installed'][0]['tag'], '11.4.9')
         self.assertEqual(
             result['galaxy_command'],
@@ -301,10 +295,7 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
         self.assertEqual(calls[0]['tool'], 'uv')
         self.assertEqual(calls[0]['args'][:2], ['run', 'ansible-galaxy'])
 
-    def test_auto_fallback_reports_missing_direct_dependency(self):
-        # Mirrors vexxhost/ansible-collection-ceph before required-projects are
-        # configured: partial or missing siblings must report missing_collections
-        # and all_dependencies_satisfied=False.
+    def test_skips_missing_siblings_and_installs_available(self):
         project_dir = os.path.join(self.workspace, 'src', 'ansible-collection-ceph')
         _init_collection_repo(
             project_dir,
@@ -337,11 +328,8 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
 
         self.assertTrue(result['changed'])
         self.assertEqual([item['name'] for item in result['installed']], ['community.general'])
-        self.assertEqual(
-            result['missing_collections'],
-            ['ansible.utils', 'vexxhost.containers'],
-        )
-        self.assertFalse(result['all_dependencies_satisfied'])
+        self.assertTrue(any('Skipping ansible.utils' in line for line in result['log']))
+        self.assertTrue(any('Skipping vexxhost.containers' in line for line in result['log']))
 
     def test_pyproject_without_ansible_falls_back_to_uvx(self):
         project_dir = os.path.join(self.workspace, 'src', 'mixed-repo')
@@ -450,8 +438,6 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
 
         self.assertTrue(result['changed'])
         self.assertEqual(result['installed'], [])
-        self.assertEqual(result['missing_collections'], [])
-        self.assertTrue(result['all_dependencies_satisfied'])
         expected_link = os.path.join(
             self.collections_path, 'ansible_collections', 'vexxhost', 'standalone'
         )
@@ -530,8 +516,6 @@ class TestInstallGalaxySiblingCollections(unittest.TestCase):
         })
 
         self.assertEqual(result['installed'][0]['tag'], '1.5.0')
-        self.assertEqual(result['missing_collections'], ['ansible.posix'])
-        self.assertFalse(result['all_dependencies_satisfied'])
 
     def test_fallback_pyproject_parser_matches_tomllib(self):
         text = (

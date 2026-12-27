@@ -1,78 +1,13 @@
 - name: Run ansible-lint
   hosts: all
   tasks:
-    - name: Validate ansible_lint_offline
-      ansible.builtin.assert:
-        that:
-          - (ansible_lint_offline | default('auto') | string | lower) in ['auto', 'true', 'false']
-        fail_msg: >-
-          ansible_lint_offline must be 'auto', true or false
-          (got {{ ansible_lint_offline | default('auto') }}).
-        quiet: true
-
-    - name: Determine ansible-lint offline mode and paths
-      vars:
-        _raw_mode: "{{ ansible_lint_offline | default('auto') | string | lower }}"
-      ansible.builtin.set_fact:
-        _zuul_ansible_lint_offline_mode: "{{ _raw_mode }}"
-        _zuul_ansible_lint_collections_path: >-
-          {{ ansible_lint_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}
-        _zuul_ansible_lint_project_dir: >-
-          {{ zuul.project.src_dir
-             if (zuul.project.src_dir is match('^/'))
-             else (ansible_user_dir ~ '/' ~ zuul.project.src_dir) }}
-
-    - name: Check sibling collection resolution state
-      ansible.builtin.stat:
-        path: "{{ ansible_user_dir }}/.ansible/ansible-lint-sibling-collections.json"
-      register: _zuul_ansible_lint_state_stat
-      when: (_zuul_ansible_lint_offline_mode | string | lower) == 'auto'
-
-    - name: Read sibling collection resolution state
-      ansible.builtin.slurp:
-        src: "{{ ansible_user_dir }}/.ansible/ansible-lint-sibling-collections.json"
-      register: _zuul_ansible_lint_state_raw
-      when:
-        - (_zuul_ansible_lint_offline_mode | string | lower) == 'auto'
-        - _zuul_ansible_lint_state_stat.stat.exists | default(false)
-
-    - name: Decide whether to run ansible-lint offline
-      vars:
-        _mode: "{{ _zuul_ansible_lint_offline_mode | string | lower }}"
-        _state: >-
-          {{ (_zuul_ansible_lint_state_raw.content | b64decode | from_json)
-             if (_zuul_ansible_lint_state_raw is defined
-                 and _zuul_ansible_lint_state_raw.content is defined)
-             else {} }}
-      ansible.builtin.set_fact:
-        _zuul_ansible_lint_run_offline: >-
-          {{ (_mode == 'true')
-             or (_mode == 'auto'
-                 and (_state.get('all_dependencies_satisfied', false) | bool)) }}
-        _zuul_ansible_lint_missing_collections: "{{ _state.get('missing_collections', []) }}"
-
-    - name: Report fallback to online ansible-lint when declared collections are missing
-      ansible.builtin.debug:
-        msg: >-
-          {% if _zuul_ansible_lint_missing_collections | length > 0 %}
-          Running ansible-lint without --offline because these declared
-          collections were not found in Zuul sibling checkouts:
-          {{ _zuul_ansible_lint_missing_collections | join(', ') }}.
-          {% else %}
-          Running ansible-lint without --offline because sibling collection
-          resolution state was not recorded during pre-run.
-          {% endif %}
-      when:
-        - (_zuul_ansible_lint_offline_mode | string | lower) == 'auto'
-        - not (_zuul_ansible_lint_run_offline | bool)
-
     - name: Run "ansible-lint"
       vars:
         _core_dep: >-
           {{ ['--with', 'ansible-core==' ~ (ansible_core_version | string)]
              if (ansible_core_version | default('') | string | length > 0)
              else [] }}
-        _offline_flag: "{{ ['--offline'] if (_zuul_ansible_lint_run_offline | bool) else [] }}"
+        _offline_flag: "{{ ['--offline'] if (ansible_lint_offline | default(true) | bool) else [] }}"
       ansible.builtin.command:
         argv: >-
           {{ ['uvx', '--from', 'ansible-lint==' ~ (ansible_lint_version | string)]
@@ -81,9 +16,9 @@
              + _offline_flag
              + ['-v', '--force-color']
              + (ansible_lint_args | default([])) }}
-        chdir: "{{ _zuul_ansible_lint_project_dir }}"
+        chdir: "{{ zuul.project.src_dir }}"
       environment:
-        ANSIBLE_COLLECTIONS_PATH: "{{ _zuul_ansible_lint_collections_path }}"
+        ANSIBLE_COLLECTIONS_PATH: "{{ ansible_lint_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}"
         ANSIBLE_LINT_SKIP_SCHEMA_UPDATE: "1"
         ANSIBLE_COLLECTIONS_ON_ANSIBLE_VERSION_MISMATCH: ignore
       changed_when: false

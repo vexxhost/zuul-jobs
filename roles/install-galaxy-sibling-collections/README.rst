@@ -64,7 +64,4 @@ back to ``uvx --from ansible-core ansible-galaxy``.
 
 The role registers ``install_galaxy_sibling_collections_result`` with the
 module return values, including ``installed``, ``checkouts``,
-``missing_collections``, ``all_dependencies_satisfied``, ``galaxy_command``
-and ``project_collection_link``. Only direct dependencies declared in the
-target project's own ``galaxy.yml`` or ``requirements.yml`` affect
-``missing_collections`` and ``all_dependencies_satisfied``.
+``galaxy_command`` and ``project_collection_link``.
