@@ -1,0 +1,11 @@
+- name: Install Ansible collection siblings
+  install_galaxy_sibling_collections:
+    project_dir: "{{ install_galaxy_sibling_collections_project_dir }}"
+    workspace_dir: "{{ install_galaxy_sibling_collections_workspace_dir }}"
+    projects: "{{ install_galaxy_sibling_collections_projects }}"
+    build_refs: "{{ install_galaxy_sibling_collections_build_refs }}"
+    collections_path: "{{ install_galaxy_sibling_collections_collections_path }}"
+    executable: "{{ install_galaxy_sibling_collections_executable }}"
+    galaxy_command: "{{ install_galaxy_sibling_collections_galaxy_command }}"
+    link_project_collection: "{{ install_galaxy_sibling_collections_link_project }}"
+  register: install_galaxy_sibling_collections_result

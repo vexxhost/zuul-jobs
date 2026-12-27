@@ -1,0 +1,4 @@
+- name: Run ansible-lint
+  hosts: all
+  roles:
+    - ansible-lint

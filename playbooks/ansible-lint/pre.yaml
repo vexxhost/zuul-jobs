@@ -1,0 +1,14 @@
+- name: Prepare the node for ansible-lint
+  hosts: all
+  roles:
+    - setup-uv
+  tasks:
+    - name: Install Ansible collection siblings and link project collection
+      ansible.builtin.include_role:
+        name: install-galaxy-sibling-collections
+      vars:
+        install_galaxy_sibling_collections_collections_path: >-
+          {{ ansible_lint_collections_path | default(ansible_user_dir ~ '/.ansible/collections') }}
+        install_galaxy_sibling_collections_galaxy_command: "{{ ansible_lint_galaxy_command | default([]) }}"
+        install_galaxy_sibling_collections_link_project: true
+      when: ansible_lint_offline | default(true) | bool

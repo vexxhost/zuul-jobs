@@ -3,14 +3,16 @@
     - setup-uv
   tasks:
     - name: Install Ansible collection siblings
-      molecule_install_galaxy_sibling_collections:
-        project_dir: "{{ zuul.project.src_dir }}"
-        workspace_dir: "{{ ansible_user_dir }}"
-        projects: "{{ zuul.projects.values() | list }}"
-        build_refs: >-
+      ansible.builtin.include_role:
+        name: install-galaxy-sibling-collections
+      vars:
+        install_galaxy_sibling_collections_project_dir: "{{ zuul.project.src_dir }}"
+        install_galaxy_sibling_collections_workspace_dir: "{{ ansible_user_dir }}"
+        install_galaxy_sibling_collections_projects: "{{ zuul.projects.values() | list }}"
+        install_galaxy_sibling_collections_build_refs: >-
           {{ zuul.get('build_refs', zuul.get('buildset_refs', []))
              + zuul.get('items', []) }}
-        collections_path: "{{ ansible_user_dir }}/.ansible/collections"
+        install_galaxy_sibling_collections_collections_path: "{{ ansible_user_dir }}/.ansible/collections"
       when:
         - molecule_install_collection_siblings
         - zuul.projects is defined

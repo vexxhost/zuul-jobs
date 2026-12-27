@@ -1,4 +1,74 @@
 - job:
+    name: ansible-lint
+    pre-run: playbooks/ansible-lint/pre.yaml
+    run: playbooks/ansible-lint/run.yaml
+    description: |
+      Run ``ansible-lint`` using ``uvx`` and checked-out Zuul sibling
+      collections.
+
+      During ``pre-run``, when ``ansible_lint_offline`` is ``true``, the job
+      installs checked-out Zuul sibling collection projects satisfying
+      dependencies in ``galaxy.yml`` (``dependencies:``) and/or
+      ``requirements.yml`` (``collections:``) using the shared
+      ``install-galaxy-sibling-collections`` role, and symlinks the project
+      checkout into ``ansible_lint_collections_path`` when ``galaxy.yml``
+      exists so ``ansible-lint --offline`` resolves the project's own
+      collection without installing from disk.
+
+      See the ``ansible-lint`` role documentation for default values.
+
+      .. zuul:jobvar:: zuul_work_dir
+         :default: {{ zuul.project.src_dir }}
+
+         Directory in which to run ``ansible-lint``.
+
+      .. zuul:jobvar:: ansible_lint_version
+         :default: "25.6.1"
+
+         Version of ``ansible-lint`` to install from PyPI via ``uvx``.
+         Updated automatically by Renovate.
+
+      .. zuul:jobvar:: ansible_core_version
+         :default: "2.18.6"
+
+         Version of ``ansible-core`` to pass to ``uvx --with``.  Set to an
+         empty string to let ``ansible-lint`` resolve its own ``ansible-core``
+         dependency.  Updated automatically by Renovate.
+
+      .. zuul:jobvar:: ansible_lint_offline
+         :default: true
+
+         When ``true``, install checked-out Zuul sibling collections (and
+         symlink the project checkout when ``galaxy.yml`` exists) during
+         ``pre-run`` and pass ``--offline`` to ``ansible-lint``.  Any missing
+         ``required-projects`` entry fails deterministically instead of calling
+         ``galaxy.ansible.com``.  Set to ``false`` to skip sibling installation
+         and run without ``--offline``.
+
+      .. zuul:jobvar:: ansible_lint_args
+         :default: []
+
+         Extra command-line arguments appended to the ``ansible-lint``
+         invocation.
+
+      .. zuul:jobvar:: ansible_lint_collections_path
+         :default: {{ ansible_user_dir }}/.ansible/collections
+
+         Directory where sibling collections (and the project collection
+         symlink, when ``galaxy.yml`` exists) are installed and passed to
+         ``ansible-lint`` via ``ANSIBLE_COLLECTIONS_PATH``.
+
+      .. zuul:jobvar:: ansible_lint_galaxy_command
+         :default: []
+
+         Optional command prefix used to invoke ``ansible-galaxy``, for example
+         ``["uvx", "--from", "ansible-core", "ansible-galaxy"]``.  When empty,
+         the role automatically uses ``uv run ansible-galaxy`` if the project's
+         ``.venv`` or default dependencies in ``pyproject.toml`` provide
+         Ansible, and otherwise falls back to
+         ``uvx --from ansible-core ansible-galaxy``.
+
+- job:
     name: molecule
     pre-run: playbooks/molecule/pre.yaml
     run: playbooks/molecule/run.yaml
