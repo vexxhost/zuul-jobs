@@ -96,3 +96,28 @@
     name: ansible-test
     pre-run: playbooks/ansible-test/pre.yaml
     run: playbooks/ansible-test/run.yaml
+    vars:
+      ansible_test_install_collection_siblings: true
+    description: |
+      Run ``ansible-test units`` using ``uv`` and checked-out Zuul sibling
+      collections.
+
+      During ``pre-run``, when ``ansible_test_install_collection_siblings`` is
+      ``true``, the job installs checked-out Zuul sibling collection projects
+      satisfying dependencies in ``galaxy.yml`` (``dependencies:``) and/or
+      ``requirements.yml`` (``collections:``) using the shared
+      ``install-galaxy-sibling-collections`` role, and then installs the
+      project collection itself with ``--force --no-deps`` into
+      ``~/.ansible/collections`` so ``ansible-test`` runs in a real
+      ``ansible_collections/<namespace>/<name>`` directory without contacting
+      ``galaxy.ansible.com``.  Missing ``required-projects`` are skipped so
+      existing callers continue to work.
+
+      .. zuul:jobvar:: ansible_test_install_collection_siblings
+         :default: true
+
+         Install checked-out Ansible collection projects which satisfy
+         collection dependencies from the project under test before
+         ``ansible-test`` runs.  Set to ``false`` to skip sibling installation;
+         the project collection itself is still installed with
+         ``--force --no-deps``.

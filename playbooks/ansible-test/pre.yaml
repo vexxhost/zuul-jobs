@@ -1,10 +1,32 @@
-- hosts: all
+- name: Prepare the node for ansible-test
+  hosts: all
   roles:
     - setup-uv
+  tasks:
+    - name: Install Ansible collection siblings
+      ansible.builtin.include_role:
+        name: install-galaxy-sibling-collections
+      vars:
+        install_galaxy_sibling_collections_collections_path: "{{ ansible_user_dir }}/.ansible/collections"
+        install_galaxy_sibling_collections_link_project: false
+      when: ansible_test_install_collection_siblings | default(true) | bool
 
-  post_tasks:
-    - name: Install Galaxy collection
+    # NOTE: Install as a real directory rather than linking the checkout
+    #       because ansible-test validates os.getcwd() (resolving symlinks)
+    #       for an ansible_collections/<namespace>/<name> parent path.
+    - name: Install project Galaxy collection without dependencies
       ansible.builtin.command:
-        cmd: uv run ansible-galaxy collection install .
+        argv:
+          - uv
+          - run
+          - ansible-galaxy
+          - collection
+          - install
+          - --force
+          - --no-deps
+          - --collections-path
+          - "{{ ansible_user_dir }}/.ansible/collections"
+          - .
       args:
         chdir: "{{ zuul.project.src_dir }}"
+      changed_when: true
